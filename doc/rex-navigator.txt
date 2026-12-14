@@ -1,0 +1,174 @@
+*rex-navigator.txt*      Move between Neovim windows and Rex panes
+
+==============================================================================
+CONTENTS                                              *rex-navigator-contents*
+
+  1. Introduction ...................... |rex-navigator|
+  2. Requirements ...................... |rex-navigator-requirements|
+  3. Rex configuration ................. |rex-navigator-rex|
+  4. Setup ............................. |rex-navigator-setup|
+  5. Commands and mappings ............. |rex-navigator-commands|
+  6. Lua API ........................... |rex-navigator-api|
+  7. Health check ...................... |rex-navigator-health|
+  8. Tests ............................. |rex-navigator-tests|
+
+==============================================================================
+1. INTRODUCTION                                                *rex-navigator*
+
+A navigation key first moves to the Neovim window in its direction. At the
+edge of the Neovim layout, the key moves Rex focus to the neighbouring pane.
+Rex focus does not wrap at the outer edge of the tab.
+
+Rex moves focus only while the pane that runs Neovim has focus in Rex. When
+another pane has focus, for example because "rex send-key" sent the key, the
+request does nothing. One "rex do" process checks the focus and moves it,
+with session.view and session.focus_direction.
+
+Only one handoff runs at a time. Edge presses during a handoff are ignored,
+and a failed handoff is not repeated. Notifications never contain command
+output. Configuration problems, such as a missing rex executable, are shown
+once per session.
+
+Outside a Rex terminal, and when TMUX is set, |rex_navigator.setup()| installs
+no mappings, so other navigation plugins keep their mappings.
+
+==============================================================================
+2. REQUIREMENTS                                   *rex-navigator-requirements*
+
+- Neovim 0.10 or newer.
+- A Rex terminal. Rex sets REX_BLOCK in it.
+- The rex executable of the Rex server: $REX_BIN_DIR/rex, or the executable
+  option. The module does not search PATH for rex.
+- A Rex server with "rex do", session.view and session.focus_direction.
+  Older servers ignore wrap=false and always wrap.
+- Rex key bindings that send the keys to Neovim. See |rex-navigator-rex|.
+
+==============================================================================
+3. REX CONFIGURATION                                       *rex-navigator-rex*
+
+Rex receives the navigation keys first. The example below uses Ctrl+h/j/k/l,
+but any key combination works as long as Rex and Neovim use the same bindings.
+Rex must forward the key to the terminal when Neovim is the foreground
+program, and move Rex focus otherwise. Without such bindings, either Neovim
+never receives the keys or Rex never moves focus.
+
+Example for ~/.config/rex/init.lua:
+>lua
+    -- Forward navigation keys to a foreground editor; otherwise move Rex focus.
+    local editors = { nvim = true, vim = true, vi = true }
+    local keys = { left = "ctrl+h", down = "ctrl+j", up = "ctrl+k", right = "ctrl+l" }
+
+    local function terminal(ctx, method, args)
+      return rex.call("com.superlogical.terminal." .. method, {
+        session_id = ctx.session_id,
+        block_id = ctx.block_id,
+        args = args,
+      })
+    end
+
+    rex.action({
+      name = "editor_focus",
+      title = "Focus Pane (Editor-aware)",
+      args = { direction = "string" },
+      run = function(ctx, args)
+        local processes = terminal(ctx, "process", {})
+        local foreground = processes and processes.foreground
+        if foreground and editors[foreground.name] then
+          terminal(ctx, "input", { parts = { { key = keys[args.direction] } } })
+        else
+          rex.client.queue("pane.focus", {
+            direction = args.direction,
+            wrap = false,
+          })
+        end
+      end,
+    })
+
+    for direction, key in pairs(keys) do
+      rex.bind(key, "editor_focus", { direction = direction })
+    end
+<
+Neovim must not run this Rex action: the action would see Neovim in the
+foreground and send the key back. For this reason the module calls the Rex
+API directly.
+
+==============================================================================
+4. SETUP                                                 *rex-navigator-setup*
+
+The plugin works without setup(): |:RexNavigate| and the <Plug> mappings are
+always available. Call setup() to change options, or to have the plugin
+install normal-mode mappings in Rex:
+>lua
+    require("rex_navigator").setup({ timeout_ms = 1000, keymaps = true })
+<
+Options:
+
+  executable  Absolute path of the rex executable.
+              Default: $REX_BIN_DIR/rex.
+
+  timeout_ms  Time limit of one handoff, from 1 to 60000 milliseconds.
+              Default: 1000.
+
+  keymaps     false maps nothing (recommended when your plugin manager sets
+              keys). true maps <C-h>, <C-j>, <C-k> and <C-l>. A table maps
+              the listed directions only. Default: false.
+>lua
+                keymaps = {
+                  left = "<C-h>",
+                  down = "<C-j>",
+                  up = "<C-k>",
+                  right = "<C-l>",
+                }
+<
+==============================================================================
+5. COMMANDS AND MAPPINGS                              *rex-navigator-commands*
+
+:RexNavigate {direction}                                        *:RexNavigate*
+    Move left, down, up or right. Outside Rex, it moves between Neovim
+    windows only.
+
+<Plug>(RexNavigateLeft)                              *<Plug>(RexNavigateLeft)*
+<Plug>(RexNavigateDown)                              *<Plug>(RexNavigateDown)*
+<Plug>(RexNavigateUp)                                  *<Plug>(RexNavigateUp)*
+<Plug>(RexNavigateRight)                            *<Plug>(RexNavigateRight)*
+    Normal-mode mappings for your own keys:
+>lua
+    vim.keymap.set("n", "<M-h>", "<Plug>(RexNavigateLeft)")
+<
+==============================================================================
+6. LUA API                                                 *rex-navigator-api*
+
+setup({opts})                                          *rex_navigator.setup()*
+    Configure the module. See |rex-navigator-setup|. Returns true when it
+    installed mappings.
+
+navigate({direction})                               *rex_navigator.navigate()*
+    Move left, down, up or right. Returns true when Neovim moved to another
+    window, or when a handoff request started. Returns false when no handoff
+    is possible, a handoff is already running, or the move failed. Raises an
+    error for an unknown direction.
+
+is_available()                                  *rex_navigator.is_available()*
+    True in a Rex terminal when TMUX is not set. It does not check the Rex
+    server or the executable; |rex-navigator-health| does.
+
+==============================================================================
+7. HEALTH CHECK                                         *rex-navigator-health*
+
+":checkhealth rex_navigator" checks the Neovim version, the Rex terminal,
+the rex executable, and the Rex server and focus of this pane. The server
+check runs "rex do" once and moves nothing.
+
+==============================================================================
+8. TESTS                                                 *rex-navigator-tests*
+
+The tests run in an isolated Neovim with synthetic Rex values and stubbed
+processes. They do not contact Rex, read terminal output, or load plugins.
+>
+    nvim --headless -u NONE -i NONE -n --noplugin \
+      -l /absolute/path/to/tests/rex_navigator/run.lua
+<
+After a change to this file, run ":helptags" on its directory. The tests
+fail when doc/tags is out of date.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
